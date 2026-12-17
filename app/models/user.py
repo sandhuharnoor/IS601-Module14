@@ -1,19 +1,4 @@
 # app/models/user.py
-"""
-User Model Module
-
-This module defines the User model for the application, handling:
-- User authentication
-- Password hashing
-- Token generation and validation
-- User registration
-
-The User model is designed to follow security best practices:
-- Secure password hashing
-- JWT-based authentication
-- Account status tracking
-- Timezone-aware timestamps
-"""
 
 import uuid
 from datetime import datetime, timezone, timedelta
@@ -27,81 +12,35 @@ from app.models.calculation import Calculation
 settings = get_settings()
 
 def utcnow():
-    """
-    Helper function to get current UTC datetime with timezone information.
-    
-    Using timezone-aware datetimes prevents issues with timezone
-    differences and daylight saving time changes.
-    
-    Returns:
-        datetime: Current UTC time with timezone info
-    """
+    """Helper function to get current UTC datetime"""
     return datetime.now(timezone.utc)
 
 class User(Base):
-    """
-    User model with authentication and token management capabilities.
-    
-    This model represents a user in the system and provides methods for:
-    - User registration and validation
-    - Password hashing and verification
-    - JWT token generation
-    - Authentication
-    
-    It follows the Active Record pattern, where the model encapsulates
-    both data and behavior related to users.
-    """
+    """User model with authentication and token management capabilities."""
     
     __tablename__ = "users"
     
     # Primary key and identifying fields
-    id = Column(PG_UUID(as_uuid=True), 
-                primary_key=True, 
-                default=uuid.uuid4,  # Auto-generate UUIDs
-                unique=True, 
-                index=True)          # Index for faster lookups
-    
-    username = Column(String(50), 
-                      unique=True,    # Prevent duplicate usernames 
-                      nullable=False, 
-                      index=True)     # Index for faster lookups and login
-    
-    email = Column(String, 
-                   unique=True,       # Prevent duplicate emails
-                   nullable=False, 
-                   index=True)        # Index for faster lookups and login
-    
-    password = Column(String, 
-                      nullable=False) # Stored as hashed, not plaintext
+    id = Column(PG_UUID(as_uuid=True), primary_key=True, default=uuid.uuid4, unique=True, index=True)
+    username = Column(String(50), unique=True, nullable=False, index=True)
+    email = Column(String, unique=True, nullable=False, index=True)
+    password = Column(String, nullable=False)
     
     # Personal information
     first_name = Column(String(50), nullable=False)
     last_name = Column(String(50), nullable=False)
     
-    # Status flags for account management
-    is_active = Column(Boolean, 
-                       default=True)  # For disabling accounts without deletion
+    # Status flags
+    is_active = Column(Boolean, default=True)
+    is_verified = Column(Boolean, default=False)
     
-    is_verified = Column(Boolean, 
-                         default=False) # For email verification status
+    # Timestamps
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+    last_login = Column(DateTime(timezone=True), nullable=True)
     
-    # Timestamps - All timezone-aware
-    created_at = Column(DateTime(timezone=True), 
-                        default=utcnow, 
-                        nullable=False)
-    
-    updated_at = Column(DateTime(timezone=True), 
-                        default=utcnow, 
-                        onupdate=utcnow,  # Auto-update on record changes
-                        nullable=False)
-    
-    last_login = Column(DateTime(timezone=True), 
-                        nullable=True)  # Track login activity
-    
-    # Relationships - one-to-many with Calculation model
-    calculations = relationship("Calculation", 
-                               back_populates="user", 
-                               cascade="all, delete-orphan")  # Delete user's calculations when user is deleted
+    # Relationships
+    calculations = relationship("Calculation", back_populates="user", cascade="all, delete-orphan")
     
     def __init__(self, *args, **kwargs):
         """Initialize a new user, handling password hashing if provided."""
@@ -217,7 +156,7 @@ class User(Base):
             or_(cls.username == username_or_email, cls.email == username_or_email)
         ).first()
 
-        if not user or not user.verify_password(password):
+        if not user or not user.is_active or not user.verify_password(password):
             return None
 
         # Update the last_login timestamp
@@ -279,11 +218,12 @@ class User(Base):
             UUID: User ID if token is valid, None otherwise
         """
         from app.core.config import settings
-        from jose import jwt, JWTError
+        import jwt
+        from jwt import InvalidTokenError as JWTError
         try:
             payload = jwt.decode(token, settings.JWT_SECRET_KEY, algorithms=[settings.ALGORITHM])
             sub = payload.get("sub")
-            if sub is None:
+            if not sub or payload.get("type") != "access" or not payload.get("exp"):
                 return None
             try:
                 return uuid.UUID(sub)

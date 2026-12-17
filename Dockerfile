@@ -1,41 +1,26 @@
-FROM python:3.10-slim
+FROM python:3.12-slim AS base
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /srv
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* && useradd --create-home api
+COPY requirements-runtime.txt .
+RUN python -m pip install --upgrade pip && python -m pip install -r requirements-runtime.txt && python -m pip check
 
-# Set environment variables for Python
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
-
-WORKDIR /app
-
-# Install system dependencies
-RUN apt-get update && \
-    apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends gcc python3-dev libssl-dev curl && \
-    rm -rf /var/lib/apt/lists/*
-
-# Upgrade pip and essential Python tools
-RUN python -m pip install --upgrade pip setuptools>=70.0.0 wheel
-
-# Create non-root user
-RUN groupadd -r appgroup && \
-    useradd -r -g appgroup appuser
-
-# Copy dependencies and install them
+FROM base AS tests
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN python -m pip install -r requirements.txt && python -m playwright install --with-deps chromium
+COPY app ./app
+COPY static ./static
+COPY templates ./templates
+COPY tests ./tests
+COPY pytest.ini .
+CMD ["python","-m","pytest","--run-slow","-v","--cov-fail-under=100"]
 
-# Copy application code
-COPY . .
-
-# Ensure correct ownership
-RUN chown -R appuser:appgroup /app
-
-# Switch to non-root user
-USER appuser
-
-# Health check for the service
-HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
-
-# Run database initialization before starting the app
-CMD python -m app.database_init && \
-    uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4
+FROM base AS runtime
+RUN python -m pip uninstall -y pip
+COPY app ./app
+COPY static ./static
+COPY templates ./templates
+USER api
+EXPOSE 8000
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+CMD ["uvicorn","app.main:app","--host","0.0.0.0","--port","8000"]

@@ -1,0 +1,14 @@
+<form id="calculator" hidden>
+  <label>Operation
+    <select name="type">
+      <option value="addition">Addition</option>
+      <option value="subtraction">Subtraction</option>
+      <option value="multiplication">Multiplication</option>
+      <option value="division">Division</option>
+    </select>
+  </label>
+  <label>Numbers<input name="inputs" placeholder="20, 4" required>
+    <small>Separate two or more numbers with commas.</small>
+  </label>
+  <button>{{ action|default('Calculate') }}</button>
+</form>

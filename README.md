@@ -1,264 +1,68 @@
-# 📦 Project Setup
+# Orbit Calculator | IS 601 Module 14
 
----
+Harnoor Sandhu · New Jersey Institute of Technology
 
-# 🧩 1. Install Homebrew (Mac Only)
+[GitHub](https://github.com/sandhuharnoor/IS601-Module14) · [Actions](https://github.com/sandhuharnoor/IS601-Module14/actions) · [Docker Hub](https://hub.docker.com/r/hsandhu24/is601-module14) · [Reflection](REFLECTION.md)
 
-> Skip this step if you're on Windows.
+This project extends [my Module 13 calculator](https://github.com/sandhuharnoor/IS601-Module13) and follows the [Module 14 starter](https://github.com/kaw393939/module14_is601). Each account has its own history. View opens the saved record and Edit can change both its operation and its operands.
 
-Homebrew is a package manager for macOS.  
-You’ll use it to easily install Git, Python, Docker, etc.
+## Run locally
 
-**Install Homebrew:**
+Start Docker Desktop with Linux containers and Compose v2. In the project root run
 
-```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-```
+    docker compose up -d --build --wait web
 
-**Verify Homebrew:**
+Open [registration](http://localhost:8016/register), [login](http://localhost:8016/login), or [API docs](http://localhost:8016/docs). Port 8016 avoids the Module 12 services. The local PostgreSQL 17 database uses a named volume. Stop the services without deleting that volume with
 
-```bash
-brew --version
-```
+    docker compose --profile test down
 
-If you see a version number, you're good to go.
+## Check the forms
 
----
+1. Enter a first and last name, a unique username and a test email such as orbit42@example.com. Use a short password to see the length error.
+2. Choose a disposable password with at least eight characters, uppercase, lowercase, a digit and a symbol such as !. Confirm it and submit. Look for the registration success message. Reusing an account should display a duplicate error.
+3. Follow Sign in. Try the wrong password to see the invalid credentials message. Use the correct password and confirm the dashboard shows the saved calculation count. Select Division, enter 20, 4 and click Calculate. Check for 5, then add a second entry and reload to browse both.
+4. Choose View beside the division. Note its ID. Choose Edit calculation, select Multiplication, enter 7, 6 and save. Reload and check for 42 under the same ID.
+5. Return to All calculations and confirm deletion of the edited record. The other entry should remain. Try division by zero and verify that no new record appears.
+6. Reload to confirm that the session persists in this tab. Sign out to remove the stored access token. Avoid including credentials, network headers or token values in screenshots.
 
-# 🧩 2. Install and Configure Git
+## API behavior
 
-## Install Git
+GET /, /register, /login and /dashboard serve HTML. The original POST /auth/register and /auth/login routes remain available for the course tests. POST requests accept JSON.
 
-- **MacOS (using Homebrew)**
+| Route | Fields | Result |
+| --- | --- | --- |
+| POST /register | first_name, last_name, username, email, password, confirm_password | 201 with public profile, 400 for duplicates, 409 for a concurrent conflict |
+| POST /login | email, password | 200 with signed tokens, 401 for incorrect credentials |
+| GET /calculations | Authorization header with Bearer access token | 200 with the current user's records |
+| POST /calculations | type and inputs, e.g. {"type":"division","inputs":[20,4]} | 201 with calculated result |
+| GET /calculations/{id} | saved UUID | 200 with details |
+| PUT /calculations/{id} | inputs and optionally type | 200 with recomputed result |
+| DELETE /calculations/{id} | saved UUID | 204 with no body |
 
-```bash
-brew install git
-```
+All calculations require a bearer token. Missing credentials return 401. Unknown records and records owned by another account return 404. The server derives ownership from the token.
 
-- **Windows**
+Pydantic checks the request independently of JavaScript and returns 422 for malformed data. PostgreSQL stores Argon2 password hashes. The browser uses sessionStorage for the access token and discards the refresh token. Scripts on this origin can read sessionStorage. The local single-worker configuration generates fresh signing keys on startup, so sign in again after restarting. Use private database credentials, HTTPS and securely managed signing keys before hosting outside local development.
 
-Download and install [Git for Windows](https://git-scm.com/download/win).  
-Accept the default options during installation.
+## Run tests
 
-**Verify Git:**
+The tests image installs Chromium and its dependencies. The first build may take several minutes. Only the separate, disposable module14_test database is reset.
 
-```bash
-git --version
-```
+    docker compose --profile test run --build --rm tests
 
----
+This runs the full pytest suite with slow tests and requires 100% Python statement coverage for app. JavaScript behavior is tested in Chromium. To see only the calculation Playwright cases for a screenshot, run
 
-## Configure Git Globals
+    docker compose --profile test run --build --rm tests python -m pytest -v tests/e2e/test_playwright_auth.py -k bread --no-cov
 
-Set your name and email so Git tracks your commits properly:
+The browser tests start Uvicorn on a free port. They use generated test accounts and verify registration, login, the authenticated request, reload, logout, invalid fields, duplicate registration, mobile layout and wrong-password handling. The BREAD tests check persistence, cross-account access, invalid input and failed edits. Find the numbered screenshots in test-results after the Docker test run. These files stay out of Git. The optional Redis adapter is mocked in the token tests.
 
-```bash
-git config --global user.name "Your Name"
-git config --global user.email "your_email@example.com"
-```
+## Deployment
 
-Confirm the settings:
+GitHub Actions starts PostgreSQL, installs Playwright and runs the full suite on pushes and pull requests. The browser screenshots are saved as the browser-evidence artifact. The security job builds the runtime image, checks its health and scans it with Trivy for fixable HIGH and CRITICAL findings. On successful pushes to main the deploy job publishes that scanned image with latest and commit tags. Set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN as Actions secrets with write access to the target repository.
 
-```bash
-git config --list
-```
+After publishing, run the image against the local development database.
 
----
+    docker compose up -d --wait db
+    docker pull hsandhu24/is601-module14:latest
+    docker run --rm --network is601-module14_default -p 127.0.0.1:8017:8000 -e DATABASE_URL=postgresql://postgres:localdev@db:5432/module14 hsandhu24/is601-module14:latest
 
-## Generate SSH Keys and Connect to GitHub
-
-> Only do this once per machine.
-
-1. Generate a new SSH key:
-
-```bash
-ssh-keygen -t ed25519 -C "your_email@example.com"
-```
-
-(Press Enter at all prompts.)
-
-2. Start the SSH agent:
-
-```bash
-eval "$(ssh-agent -s)"
-```
-
-3. Add the SSH private key to the agent:
-
-```bash
-ssh-add ~/.ssh/id_ed25519
-```
-
-4. Copy your SSH public key:
-
-- **Mac/Linux:**
-
-```bash
-cat ~/.ssh/id_ed25519.pub | pbcopy
-```
-
-- **Windows (Git Bash):**
-
-```bash
-cat ~/.ssh/id_ed25519.pub | clip
-```
-
-5. Add the key to your GitHub account:
-   - Go to [GitHub SSH Settings](https://github.com/settings/keys)
-   - Click **New SSH Key**, paste the key, save.
-
-6. Test the connection:
-
-```bash
-ssh -T git@github.com
-```
-
-You should see a success message.
-
----
-
-# 🧩 3. Clone the Repository
-
-Now you can safely clone the course project:
-
-```bash
-git clone <repository-url>
-cd <repository-directory>
-```
-
----
-
-# 🛠️ 4. Install Python 3.10+
-
-## Install Python
-
-- **MacOS (Homebrew)**
-
-```bash
-brew install python
-```
-
-- **Windows**
-
-Download and install [Python for Windows](https://www.python.org/downloads/).  
-✅ Make sure you **check the box** `Add Python to PATH` during setup.
-
-**Verify Python:**
-
-```bash
-python3 --version
-```
-or
-```bash
-python --version
-```
-
----
-
-## Create and Activate a Virtual Environment
-
-(Optional but recommended)
-
-```bash
-python3 -m venv venv
-source venv/bin/activate   # Mac/Linux
-venv\Scripts\activate.bat  # Windows
-```
-
-### Install Required Packages
-
-```bash
-pip install -r requirements.txt
-```
-
----
-
-# 🐳 5. (Optional) Docker Setup
-
-> Skip if Docker isn't used in this module.
-
-## Install Docker
-
-- [Install Docker Desktop for Mac](https://www.docker.com/products/docker-desktop/)
-- [Install Docker Desktop for Windows](https://www.docker.com/products/docker-desktop/)
-
-## Build Docker Image
-
-```bash
-docker build -t <image-name> .
-```
-
-## Run Docker Container
-
-```bash
-docker run -it --rm <image-name>
-```
-
----
-
-# 🚀 6. Running the Project
-
-- **Without Docker**:
-
-```bash
-python main.py
-```
-
-(or update this if the main script is different.)
-
-- **With Docker**:
-
-```bash
-docker run -it --rm <image-name>
-```
-
----
-
-# 📝 7. Submission Instructions
-
-After finishing your work:
-
-```bash
-git add .
-git commit -m "Complete Module X"
-git push origin main
-```
-
-Then submit the GitHub repository link as instructed.
-
----
-
-# 🔥 Useful Commands Cheat Sheet
-
-| Action                         | Command                                          |
-| ------------------------------- | ------------------------------------------------ |
-| Install Homebrew (Mac)          | `/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"` |
-| Install Git                     | `brew install git` or Git for Windows installer |
-| Configure Git Global Username  | `git config --global user.name "Your Name"`      |
-| Configure Git Global Email     | `git config --global user.email "you@example.com"` |
-| Clone Repository                | `git clone <repo-url>`                          |
-| Create Virtual Environment     | `python3 -m venv venv`                           |
-| Activate Virtual Environment   | `source venv/bin/activate` / `venv\Scripts\activate.bat` |
-| Install Python Packages        | `pip install -r requirements.txt`               |
-| Build Docker Image              | `docker build -t <image-name> .`                |
-| Run Docker Container            | `docker run -it --rm <image-name>`               |
-| Push Code to GitHub             | `git add . && git commit -m "message" && git push` |
-
----
-
-# 📋 Notes
-
-- Install **Homebrew** first on Mac.
-- Install and configure **Git** and **SSH** before cloning.
-- Use **Python 3.10+** and **virtual environments** for Python projects.
-- **Docker** is optional depending on the project.
-
----
-
-# 📎 Quick Links
-
-- [Homebrew](https://brew.sh/)
-- [Git Downloads](https://git-scm.com/downloads)
-- [Python Downloads](https://www.python.org/downloads/)
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-- [GitHub SSH Setup Guide](https://docs.github.com/en/authentication/connecting-to-github-with-ssh)
+Open http://localhost:8017/login and sign in. Press Ctrl+C to stop this foreground container.

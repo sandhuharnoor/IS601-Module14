@@ -1,106 +1,89 @@
-name: CI/CD
-
-on:
-  push:
-    branches: [ main ]
-  pull_request:
-    branches: [ main ]
-
+name: Module 14 CI/CD
+on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:latest
+        image: postgres:17
         env:
-          POSTGRES_USER: user
-          POSTGRES_PASSWORD: password
-          POSTGRES_DB: mytestdb  # <-- Dedicated test DB name
-        ports:
-          - 5432:5432
+          POSTGRES_PASSWORD: localtest
+          POSTGRES_DB: module14_test
+        ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+          --health-cmd "pg_isready -U postgres -d module14_test"
+          --health-interval 5s --health-timeout 5s --health-retries 15
     steps:
-      - uses: actions/checkout@v3
-      
-      - uses: actions/setup-python@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
-          
-      - uses: actions/cache@v3
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip check
+      - run: python -m playwright install --with-deps chromium
+      - name: Run PostgreSQL, API and Playwright tests
+        run: python -m pytest --run-slow -v --cov-fail-under=100
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:localtest@localhost:5432/module14_test
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
-          restore-keys: |
-            ${{ runner.os }}-pip-
-      
-      - name: Install dependencies
-        env:
-          DATABASE_URL: postgresql://user:password@localhost:5432/mytestdb
-        run: |
-          python -m venv venv
-          source venv/bin/activate
-          pip install --upgrade pip
-          pip install -r requirements.txt
-          playwright install  # if you use Playwright for e2e tests
-      
-      - name: Run tests
-        env:
-          DATABASE_URL: postgresql://user:password@localhost:5432/mytestdb
-        run: |
-          source venv/bin/activate
-          
-          # 1) Unit tests
-          pytest tests/unit/ --cov=src --junitxml=test-results/junit.xml
-          
-          # 2) Integration tests
-          pytest tests/integration/
-          
-          # 3) E2E or other tests
-          pytest tests/e2e/
+          name: browser-evidence
+          path: test-results/*.png
+          if-no-files-found: warn
 
   security:
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      
-      - name: Build image
-        run: docker build -t app:test .
-      
-      - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@master
+      - run: docker build -t module14:tested .
+      - name: Check the built API with PostgreSQL
+        run: |
+          docker network create module14
+          docker run -d --network module14 --name db -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=module14 postgres:17
+          for i in {1..30}; do
+            docker exec db pg_isready -h 127.0.0.1 -U postgres -d module14 && break
+            sleep 2
+          done
+          docker run -d --network module14 --name api -p 127.0.0.1:8016:8000 -e DATABASE_URL=postgresql://postgres:ci@db:5432/module14 module14:tested
+          curl -fsS --retry 12 --retry-connrefused --retry-all-errors --retry-delay 2 http://127.0.0.1:8016/health || { docker logs api; exit 1; }
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: 'app:test'
-          format: 'table'
-          exit-code: '1'
+          image-ref: module14:tested
+          severity: HIGH,CRITICAL
           ignore-unfixed: true
-          severity: 'CRITICAL,HIGH'
-  
+          exit-code: '1'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save -o module14.tar module14:tested
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: scanned-image
+          path: module14.tar
+          retention-days: 1
   deploy:
     needs: security
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - uses: actions/checkout@v4
-      
-      - uses: docker/setup-buildx-action@v3
-      
+      - uses: actions/download-artifact@v4
+        with:
+          name: scanned-image
+      - run: docker load -i module14.tar
       - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          
-      - uses: docker/build-push-action@v5
-        with:
-          push: true
-          tags: |
-            kaw393939/601_module9:latest
-            kaw393939/601_module9:${{ github.sha }}
-          platforms: linux/amd64,linux/arm64
-          cache-from: type=registry,ref=kaw393939/601_module9:cache
-          cache-to: type=inline,mode=max
+      - name: Publish the scanned image
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/is601-module14
+        run: |
+          docker tag module14:tested "$IMAGE:$GITHUB_SHA"
+          docker tag module14:tested "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"

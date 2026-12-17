@@ -10,7 +10,16 @@ import requests
 from faker import Faker
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
-from playwright.sync_api import sync_playwright, Browser, Page
+import os
+import sys
+from sqlalchemy.engine import make_url
+
+# This suite resets tables. Never fall back to the application database.
+url = os.environ.get("TEST_DATABASE_URL", "")
+if not url or make_url(url).database != "module14_test" or make_url(url).get_backend_name() != "postgresql":
+    raise pytest.UsageError("Set TEST_DATABASE_URL to a disposable PostgreSQL module14_test database.")
+os.environ["DATABASE_URL"] = url
+
 
 from app.database import Base, get_engine, get_sessionmaker
 from app.models.user import User
@@ -72,10 +81,10 @@ def wait_for_server(url: str, timeout: int = 30) -> bool:
     start_time = time.time()
     while (time.time() - start_time) < timeout:
         try:
-            response = requests.get(url)
+            response = requests.get(url, timeout=2)
             if response.status_code == 200:
                 return True
-        except requests.exceptions.ConnectionError:
+        except requests.RequestException:
             time.sleep(1)
     return False
 
@@ -174,85 +183,25 @@ def fastapi_server():
     is already in use, find another available port. Wait until the server is up
     before yielding its base URL.
     """
-    base_port = 8000
-    server_url = f'http://127.0.0.1:{base_port}/'
-
-    # Check if port is free; if not, pick an available port
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if s.connect_ex(('127.0.0.1', base_port)) == 0:
-            base_port = find_available_port()
-            server_url = f'http://127.0.0.1:{base_port}/'
-
-    logger.info(f"Starting FastAPI server on port {base_port}...")
-
-    process = subprocess.Popen(
-        ['uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(base_port)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        cwd='.'  # ensure the working directory is set correctly
-    )
-
-    # IMPORTANT: Use the /health endpoint for the check!
-    health_url = f"{server_url}health"
-    if not wait_for_server(health_url, timeout=30):
-        stderr = process.stderr.read()
-        logger.error(f"Server failed to start. Uvicorn error: {stderr}")
-        process.terminate()
-        raise ServerStartupError(f"Failed to start test server on {health_url}")
-
-    logger.info(f"Test server running on {server_url}.")
-    yield server_url
-
-    logger.info("Stopping test server...")
-    process.terminate()
+    base_port = find_available_port()
+    server_url = f"http://127.0.0.1:{base_port}/"
+    process = subprocess.Popen([
+        sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+        "--port", str(base_port)
+    ])
     try:
-        process.wait(timeout=5)
-        logger.info("Test server stopped.")
-    except subprocess.TimeoutExpired:
-        process.kill()
-        logger.warning("Test server forcefully stopped.")
-
-# ======================================================================================
-# Playwright Fixtures for UI Testing
-# ======================================================================================
-@pytest.fixture(scope="session")
-def browser_context():
-    """Provide a Playwright browser context for UI tests (session-scoped)."""
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(
-            headless=True,
-            args=['--no-sandbox', '--disable-dev-shm-usage']
-        )
-        logger.info("Playwright browser launched.")
-        try:
-            yield browser
-        finally:
-            logger.info("Closing Playwright browser.")
-            browser.close()
-
-@pytest.fixture
-def page(browser_context: Browser):
-    """
-    Provide a new browser page for each test, with a standard viewport.
-    Closes the page and context after each test.
-    """
-    context = browser_context.new_context(
-        viewport={'width': 1920, 'height': 1080},
-        ignore_https_errors=True
-    )
-    page = context.new_page()
-    logger.info("New browser page created.")
-    try:
-        yield page
+        if not wait_for_server(server_url + "health"):
+            raise ServerStartupError("FastAPI failed to start")
+        yield server_url
     finally:
-        logger.info("Closing browser page and context.")
-        page.close()
-        context.close()
+        process.terminate()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
 
-# ======================================================================================
-# Pytest Command-Line Options
-# ======================================================================================
+
 def pytest_addoption(parser):
     """
     Add custom command line options:

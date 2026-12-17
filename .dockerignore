@@ -1,0 +1,11 @@
+*
+!app/
+!tests/
+!pytest.ini
+!requirements*.txt
+**/__pycache__/
+**/*.pyc
+**/.env*
+
+!static/
+!templates/
